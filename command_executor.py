@@ -136,8 +136,11 @@ class CommandExecutor:
         if config.CMD_WHITELIST_ENABLE and cmd_name not in ALLOWED_COMMANDS:
             return False, f"命令 '{cmd_name}' 不在安全白名单中，拒绝执行（危险操作）"
 
-        # 对 find 命令检查危险参数（可通过配置关闭）
-        if cmd_name == "find" and config.CMD_WHITELIST_ENABLE:
+        # 对 find 命令检查危险参数。
+        # 这两组限制不能挂在 CMD_WHITELIST_ENABLE 上：白名单开启时 find 根本
+        # 不在 ALLOWED_COMMANDS 中、走不到这里；白名单关闭时又会被一并跳过，
+        # 结果 -delete/-exec 与任意路径搜索从未被真正拦截。
+        if cmd_name == "find":
             for arg in parts[check_start:]:
                 if arg in FIND_DANGEROUS_ARGS:
                     return False, f"find 命令不允许使用危险参数 {arg}（-delete/-exec 等）"
@@ -204,38 +207,43 @@ class CommandExecutor:
             return -1, "", f"[命令被拒绝] {reason}"
 
         # 解析命令：使用 shlex.split 安全拆分参数
-        is_sudo = cmd.lower().startswith("sudo ")
+        try:
+            parts = shlex.split(cmd)
+        except ValueError as e:
+            return -1, "", f"[命令解析失败] {e}"
+
+        # 用 token 判断 sudo，而不是字符串前缀：
+        # "sudo\tid" 用 tab 分隔时前缀判断会漏掉，导致既不传密码也不加 -S
+        is_sudo = bool(parts) and parts[0].lower() == "sudo"
         if is_sudo:
-            real_cmd = cmd[5:].strip()
-            if not real_cmd:
+            # 与 validate() 保持一致：先跳过 sudo 自身的选项（-u user 等）再取子命令。
+            # 旧实现用 cmd[5:] 硬截字符串，会把 "sudo -u nobody id" 的 "-u"
+            # 当成子命令并拒绝执行，而 validate() 却已放行该命令。
+            cmd_idx = 1
+            while cmd_idx < len(parts) and parts[cmd_idx].startswith("-"):
+                if parts[cmd_idx] in ("-u", "--user") and cmd_idx + 1 < len(parts):
+                    cmd_idx += 2
+                else:
+                    cmd_idx += 1
+            if cmd_idx >= len(parts):
                 return -1, "", "[命令被拒绝] sudo 后缺少实际命令"
-            # 关键修复 (CWE-863)：validate() 会跳过第一个 token（视为命令名不校验），
-            # 但 sudo 后的子命令必须独立进行白名单校验，否则 sudo rm -rf / 等命令会绕过检查
-            try:
-                real_parts = shlex.split(real_cmd)
-            except ValueError as e:
-                return -1, "", f"[命令解析失败] {e}"
-            if real_parts:
-                real_cmd_name = os.path.basename(real_parts[0])
-                if config.CMD_WHITELIST_ENABLE and real_cmd_name not in ALLOWED_COMMANDS:
-                    logger.warning("sudo 子命令被拦截: %s 不在白名单中", real_cmd_name)
-                    return -1, "", f"[命令被拒绝] sudo 后的命令 '{real_cmd_name}' 不在安全白名单中"
-            # 二次校验：sudo 后的参数也需要通过安全规则
-            sub_allowed, sub_reason = CommandExecutor.validate(real_cmd)
+            real_cmd_name = os.path.basename(parts[cmd_idx])
+            if real_cmd_name.lower() == "sudo":
+                return -1, "", "[命令被拒绝] 禁止嵌套 sudo 调用（安全策略）"
+            # 关键修复 (CWE-863)：sudo 后的子命令必须独立做白名单校验
+            if config.CMD_WHITELIST_ENABLE and real_cmd_name not in ALLOWED_COMMANDS:
+                logger.warning("sudo 子命令被拦截: %s 不在白名单中", real_cmd_name)
+                return -1, "", f"[命令被拒绝] sudo 后的命令 '{real_cmd_name}' 不在安全白名单中"
+            # 二次校验：子命令连同其参数也要通过完整安全规则
+            sub_allowed, sub_reason = CommandExecutor.validate(shlex.join(parts[cmd_idx:]))
             if not sub_allowed:
-                logger.warning("sudo 子命令被拦截: %s, 原因: %s", _sanitize_cmd(real_cmd), sub_reason)
+                logger.warning("sudo 子命令被拦截: %s, 原因: %s", _sanitize_cmd(cmd), sub_reason)
                 return -1, "", f"[命令被拒绝] {sub_reason}"
-            try:
-                cmd_parts = ["sudo", "-S"] + shlex.split(real_cmd)
-            except ValueError as e:
-                return -1, "", f"[命令解析失败] {e}"
+            cmd_parts = ["sudo", "-S"] + parts[1:]
             # 日志记录脱敏后的命令
             logger.info("执行 sudo 命令: %s", _sanitize_cmd(cmd))
         else:
-            try:
-                cmd_parts = shlex.split(cmd)
-            except ValueError as e:
-                return -1, "", f"[命令解析失败] {e}"
+            cmd_parts = parts
             # 日志记录脱敏后的命令
             logger.info("执行命令: %s", _sanitize_cmd(cmd))
 
@@ -340,7 +348,11 @@ class CommandExecutor:
         lines = [
             f"执行命令: {safe_cmd}",
         ]
-        if cmd.lower().startswith("sudo "):
+        try:
+            cmd_tokens = shlex.split(cmd)
+        except ValueError:
+            cmd_tokens = []
+        if cmd_tokens and cmd_tokens[0].lower() == "sudo":
             lines.append(f"sudo 密码: {'已提供' if has_password else '未提供'}")
         lines.append(f"返回码: {rc}")
         lines.append("=" * 40)
