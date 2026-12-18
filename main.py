@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-# -*- coding: utf-8 -*-
 """
 邮件命令执行服务器主入口
 
@@ -56,10 +55,11 @@ import logging
 import logging.handlers
 import signal
 import sys
+
 import config
-from smtp_receiver import SmtpReceiver
-from mail_receiver import MailReceiver
 from auto_updater import check_update_on_start
+from mail_receiver import MailReceiver
+from smtp_receiver import SmtpReceiver
 
 
 def setup_logging():
@@ -88,7 +88,7 @@ def setup_logging():
         file_handler.setLevel(log_level)
         file_handler.setFormatter(logging.Formatter(log_format))
         handlers.append(file_handler)
-    except (IOError, PermissionError) as e:
+    except (OSError, PermissionError) as e:
         # 文件日志创建失败时仅打印警告，不阻断服务启动
         stdout_err = logging.StreamHandler(sys.stderr)
         stdout_err.setLevel(logging.WARNING)
@@ -120,8 +120,13 @@ def main():
         receiver = SmtpReceiver()
         receiver.run_forever()
     elif mode in ("pop3", "imap"):
-        logger.info("运行模式: %s 拉取模式 (服务器=%s:%d, 轮询间隔=%ds)",
-                    mode.upper(), config.MAIL_IN_HOST, config.MAIL_IN_PORT, config.MAIL_POLL_INTERVAL)
+        logger.info(
+            "运行模式: %s 拉取模式 (服务器=%s:%d, 轮询间隔=%ds)",
+            mode.upper(),
+            config.MAIL_IN_HOST,
+            config.MAIL_IN_PORT,
+            config.MAIL_POLL_INTERVAL,
+        )
         receiver = MailReceiver()
         receiver.run_forever()
     else:
@@ -131,11 +136,12 @@ def main():
     logger.info("MailCommandBot 已停止")
 
 
-
 def _graceful_shutdown(signum, frame):
     print("\n[MailServer] Shutting down gracefully...")
     import sys
+
     sys.exit(0)
+
 
 signal.signal(signal.SIGTERM, _graceful_shutdown)
 

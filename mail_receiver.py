@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-# -*- coding: utf-8 -*-
 """
 邮件接收模块（POP3/IMAP 模式）
 通过已有邮件服务器的 POP3 或 IMAP 协议主动拉取邮件，
@@ -12,20 +11,19 @@
 此模式无需自建 SMTP 接收服务器，适合无法开放端口或不想配置 MX 记录的场景。
 """
 
-import time
-import logging
-import threading
 import collections
-import poplib
-import imaplib
 import email
 import email.policy
+import imaplib
+import logging
+import poplib
+import threading
+import time
 from email.utils import parseaddr
-from typing import List, Optional
 
 import config
-from email_parser import EmailParser
 from command_executor import CommandExecutor
+from email_parser import EmailParser
 from email_sender import EmailSender
 
 logger = logging.getLogger(__name__)
@@ -98,7 +96,7 @@ class MailProcessor:
         self.sender = EmailSender()
         self.rate_limiter = RateLimiter(config.RATE_LIMIT_PER_MINUTE)
 
-    def process(self, raw_data: bytes, mail_from: str, rcpt_tos: List[str]) -> bool:
+    def process(self, raw_data: bytes, mail_from: str, rcpt_tos: list[str]) -> bool:
         """
         处理单封邮件
 
@@ -111,10 +109,7 @@ class MailProcessor:
         """
         # 邮件大小限制
         if len(raw_data) > config.MAX_EMAIL_SIZE:
-            logger.warning(
-                "邮件过大 (%d 字节，限制 %d 字节)，来自 %s",
-                len(raw_data), config.MAX_EMAIL_SIZE, mail_from
-            )
+            logger.warning("邮件过大 (%d 字节，限制 %d 字节)，来自 %s", len(raw_data), config.MAX_EMAIL_SIZE, mail_from)
             return False
 
         # 发件人白名单校验（可通过配置关闭）
@@ -130,7 +125,7 @@ class MailProcessor:
         subject = ""
         try:
             # 解析邮件
-            from_addr, to_addr, subject, cleaned_body = EmailParser.parse(raw_data)
+            from_addr, _to_addr, subject, cleaned_body = EmailParser.parse(raw_data)
 
             # 提取所有命令（列表格式）
             commands = EmailParser.extract_commands(cleaned_body)
@@ -159,8 +154,8 @@ class MailProcessor:
             reply_body = (
                 "您好，\n\n"
                 f"已收到您的命令请求，共执行 {executed_count} 条命令，结果如下：\n\n"
-                + "\n".join(all_results) +
-                "\n\n---\n"
+                + "\n".join(all_results)
+                + "\n\n---\n"
                 "本邮件由 MailCommandBot 自动发送\n"
             )
 
@@ -202,16 +197,13 @@ class Pop3Receiver:
         self.poll_interval = config.MAIL_POLL_INTERVAL
         self.processor = MailProcessor()
         self._stop_event = threading.Event()
-        self._thread: Optional[threading.Thread] = None
+        self._thread: threading.Thread | None = None
 
     def start(self) -> None:
         """启动后台轮询线程"""
         self._thread = threading.Thread(target=self._run, daemon=True)
         self._thread.start()
-        logger.info(
-            "POP3 接收器已启动: %s:%d, 轮询间隔 %d 秒",
-            self.host, self.port, self.poll_interval
-        )
+        logger.info("POP3 接收器已启动: %s:%d, 轮询间隔 %d 秒", self.host, self.port, self.poll_interval)
 
     def stop(self) -> None:
         """停止轮询线程"""
@@ -235,7 +227,7 @@ class Pop3Receiver:
             logger.error("POP3 账号或密码未配置")
             return
 
-        server: Optional[poplib.POP3] = None
+        server: poplib.POP3 | None = None
         try:
             if self.use_tls:
                 server = poplib.POP3_SSL(self.host, self.port, timeout=30)
@@ -307,9 +299,7 @@ class Pop3Receiver:
                     error_msg = str(e)
                     if "line too long" in error_msg.lower():
                         # 邮件内容超长（如包含 Base64 附件），直接删除跳过
-                        logger.warning(
-                            "邮件 uid=%s 内容超长，跳过处理并删除", uid
-                        )
+                        logger.warning("邮件 uid=%s 内容超长，跳过处理并删除", uid)
                         try:
                             server.dele(int(idx))
                         except Exception as _e:
@@ -353,7 +343,7 @@ class ImapReceiver:
         self.inbox_folder = config.MAIL_INBOX_FOLDER
         self.processor = MailProcessor()
         self._stop_event = threading.Event()
-        self._thread: Optional[threading.Thread] = None
+        self._thread: threading.Thread | None = None
 
     def start(self) -> None:
         """启动后台轮询线程"""
@@ -361,7 +351,10 @@ class ImapReceiver:
         self._thread.start()
         logger.info(
             "IMAP 接收器已启动: %s:%d, 文件夹=%s, 轮询间隔 %d 秒",
-            self.host, self.port, self.inbox_folder, self.poll_interval
+            self.host,
+            self.port,
+            self.inbox_folder,
+            self.poll_interval,
         )
 
     def stop(self) -> None:
@@ -386,7 +379,7 @@ class ImapReceiver:
             logger.error("IMAP 账号或密码未配置")
             return
 
-        server: Optional[imaplib.IMAP4] = None
+        server: imaplib.IMAP4 | None = None
         try:
             if self.use_tls:
                 server = imaplib.IMAP4_SSL(self.host, self.port)
@@ -462,8 +455,8 @@ class ImapReceiver:
             if server:
                 try:
                     server.close()
-                except Exception:
-                    pass
+                except Exception as _e:
+                    logger.debug("关闭 IMAP 连接异常(已忽略): %s", _e)
                 try:
                     server.logout()
                 except Exception as _e:
@@ -486,10 +479,7 @@ class MailReceiver:
         elif protocol == "imap":
             self._receiver = ImapReceiver()
         else:
-            raise ValueError(
-                f"不支持的邮件接收协议: {protocol}，"
-                "请设置 MAIL_IN_PROTOCOL 为 pop3 或 imap"
-            )
+            raise ValueError(f"不支持的邮件接收协议: {protocol}，请设置 MAIL_IN_PROTOCOL 为 pop3 或 imap")
 
     def start(self) -> None:
         self._receiver.start()

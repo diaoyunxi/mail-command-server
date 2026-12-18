@@ -1,27 +1,27 @@
 #!/usr/bin/env python3
-# -*- coding: utf-8 -*-
 """
 自动更新模块
 启动时检查GitHub仓库是否有新版本，如有则拉取更新并重启
 包含分支名校验、GitHub Token认证、健康检查和重启次数限制
 """
 
+import glob
+import json
+import logging
 import os
 import re
-import sys
-import glob
 import shutil
 import subprocess
-import logging
-import json
-import urllib.request
+import sys
+import time
 import urllib.error
 import urllib.parse
-import time
+import urllib.request
 
 import config
 
 logger = logging.getLogger(__name__)
+
 
 def _which_or_default(cmd, default=None):
     """解析命令的完整路径，失败时返回默认值"""
@@ -33,10 +33,7 @@ def _which_or_default(cmd, default=None):
 SAFE_BRANCH_PATTERN = re.compile(r"^[a-zA-Z0-9_\-\./]+$")
 
 # 重启计数文件路径（用于防止无限重启循环）
-_RESTART_COUNT_FILE = os.path.join(
-    os.path.dirname(os.path.abspath(__file__)),
-    ".restart_count"
-)
+_RESTART_COUNT_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), ".restart_count")
 
 # 允许 urlopen 使用的安全协议白名单（防止 file:// 等协议被利用）
 _ALLOWED_URL_SCHEMES = ("http", "https")
@@ -78,6 +75,7 @@ def _safe_urlopen(req, timeout: int = 15):
 def _resolve_git_path() -> str:
     """解析 git 可执行文件的完整路径，防止 PATH 劫持 (S607)"""
     import shutil
+
     return shutil.which("git") or "/usr/bin/git"
 
 
@@ -87,7 +85,7 @@ GIT_PATH = _resolve_git_path()
 class AutoUpdater:
     """自动更新器：检查GitHub远程仓库更新并应用"""
 
-    def __init__(self, repo: str = None, branch: str = None):
+    def __init__(self, repo: str | None = None, branch: str | None = None):
         self.repo = repo or config.GITHUB_REPO
         self.branch = branch or config.UPDATE_BRANCH
         self.project_dir = os.path.dirname(os.path.abspath(__file__))
@@ -233,10 +231,7 @@ class AutoUpdater:
         try:
             py_files = glob.glob(os.path.join(self.project_dir, "**", "*.py"), recursive=True)
             # 排除虚拟环境和测试目录
-            py_files = [
-                f for f in py_files
-                if "/venv/" not in f and "/.venv/" not in f and "/__pycache__/" not in f
-            ]
+            py_files = [f for f in py_files if "/venv/" not in f and "/.venv/" not in f and "/__pycache__/" not in f]
             if not py_files:
                 logger.warning("未找到 Python 文件，跳过健康检查")
                 return True
@@ -269,7 +264,7 @@ class AutoUpdater:
         try:
             logger.info("正在回滚更新...")
             subprocess.run(
-                ["git", "checkout", "--", "."],
+                [GIT_PATH, "checkout", "--", "."],
                 cwd=self.project_dir,
                 capture_output=True,
                 text=True,
@@ -291,7 +286,8 @@ class AutoUpdater:
         if count >= config.MAX_RESTART_COUNT:
             logger.error(
                 "重启次数已达上限 (%d/%d)，拒绝重启，请人工排查",
-                count, config.MAX_RESTART_COUNT,
+                count,
+                config.MAX_RESTART_COUNT,
             )
             return False
 
@@ -302,7 +298,7 @@ class AutoUpdater:
         time.sleep(1)
 
         python = sys.executable
-        args = [python] + sys.argv
+        args = [python, *sys.argv]
         os.execv(python, args)
         # execv 不会返回，如果到达这里说明重启失败
         return False
@@ -312,9 +308,9 @@ class AutoUpdater:
         """读取重启计数"""
         try:
             if os.path.exists(_RESTART_COUNT_FILE):
-                with open(_RESTART_COUNT_FILE, "r", encoding="utf-8") as f:
+                with open(_RESTART_COUNT_FILE, encoding="utf-8") as f:
                     return int(f.read().strip())
-        except (ValueError, IOError):
+        except (OSError, ValueError):
             pass
         return 0
 
@@ -328,7 +324,7 @@ class AutoUpdater:
             with open(tmp_file, "w", encoding="utf-8") as f:
                 f.write(str(count))
             os.rename(tmp_file, _RESTART_COUNT_FILE)
-        except IOError as e:
+        except OSError as e:
             logger.warning("无法写入重启计数文件: %s", e)
             # 清理可能残留的临时文件
             try:
@@ -344,10 +340,9 @@ class AutoUpdater:
         try:
             if os.path.exists(_RESTART_COUNT_FILE):
                 if os.path.exists(_RESTART_COUNT_FILE):
-
                     os.remove(_RESTART_COUNT_FILE)
                 logger.info("重启计数已重置")
-        except IOError as e:
+        except OSError as e:
             logger.warning("无法删除重启计数文件: %s", e)
 
 

@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-# -*- coding: utf-8 -*-
 """
 命令执行模块
 执行以 @ 开头的 Linux 命令，支持 sudo 密码传入
@@ -7,25 +6,43 @@
 包含敏感信息脱敏、命令模板、输出大小限制等安全机制
 """
 
+import logging
 import os
 import re
 import shlex
 import signal
 import subprocess
-import logging
 import tempfile
-from typing import Tuple, Optional
+
 import config
 
 logger = logging.getLogger(__name__)
 
 # ==================== 命令白名单 ====================
 # 仅允许以下安全命令执行，其他命令一律拒绝
-ALLOWED_COMMANDS = frozenset({
-    "ls", "cat", "df", "ps", "uptime", "free", "head", "tail",
-    "grep", "wc", "date", "whoami", "id", "uname", "ifconfig",
-    "ip", "netstat", "ss", "du",
-})
+ALLOWED_COMMANDS = frozenset(
+    {
+        "ls",
+        "cat",
+        "df",
+        "ps",
+        "uptime",
+        "free",
+        "head",
+        "tail",
+        "grep",
+        "wc",
+        "date",
+        "whoami",
+        "id",
+        "uname",
+        "ifconfig",
+        "ip",
+        "netstat",
+        "ss",
+        "du",
+    }
+)
 
 # find 命令的危险参数（禁止使用，防止删除文件或执行任意命令）
 # 命令输出最大字符数，防止大输出占满内存
@@ -39,13 +56,10 @@ FIND_ALLOWED_ROOTS = frozenset({"/home", tempfile.gettempdir(), "/var/log", "/op
 
 # 禁止的 shell 元字符（管道、重定向、命令替换等），防止命令注入
 # 注意：不禁止 [ ] ! { } 等在正则表达式参数中常见的字符
-_BLOCKED_META_PATTERN = re.compile(r'[|;`$()>&<\n\r]')
+_BLOCKED_META_PATTERN = re.compile(r"[|;`$()>&<\n\r]")
 
 # 敏感参数脱敏正则（匹配 -p / --password / --pass 后跟的值）
-_SENSITIVE_PARAM_PATTERN = re.compile(
-    r'(-p\s+|--password\s+|--pass\s+)\S+',
-    re.IGNORECASE
-)
+_SENSITIVE_PARAM_PATTERN = re.compile(r"(-p\s+|--password\s+|--pass\s+)\S+", re.IGNORECASE)
 
 # ==================== 命令模板 ====================
 # 预定义安全命令模板，用户可在邮件中通过 @template:名称 引用
@@ -73,14 +87,14 @@ def _sanitize_cmd(cmd: str) -> str:
     Returns:
         脱敏后的命令字符串
     """
-    return _SENSITIVE_PARAM_PATTERN.sub(r'\1***', cmd)
+    return _SENSITIVE_PARAM_PATTERN.sub(r"\1***", cmd)
 
 
 class CommandExecutor:
     """命令执行器：执行 shell 命令并返回输出，内置白名单安全校验"""
 
     @staticmethod
-    def validate(cmd: str) -> Tuple[bool, str]:
+    def validate(cmd: str) -> tuple[bool, str]:
         """
         校验命令是否允许执行（白名单 + 空值检查 + 长度检查 + 元字符检查）
         Args:
@@ -156,17 +170,15 @@ class CommandExecutor:
                 return False, "find 命令必须显式指定搜索路径"
             # 规范化路径并检查是否在允许范围内
             abs_path = os.path.realpath(search_path)
-            allowed = any(
-                abs_path == root or abs_path.startswith(root + "/")
-                for root in FIND_ALLOWED_ROOTS
-            )
+            allowed = any(abs_path == root or abs_path.startswith(root + "/") for root in FIND_ALLOWED_ROOTS)
             if not allowed:
-                return False, f"find 搜索路径 '{search_path}' 不在允许范围内（仅允许: {', '.join(sorted(FIND_ALLOWED_ROOTS))}）"
+                roots = ", ".join(sorted(FIND_ALLOWED_ROOTS))
+                return False, f"find 搜索路径 '{search_path}' 不在允许范围内（仅允许: {roots}）"
 
         return True, ""
 
     @staticmethod
-    def resolve_template(cmd: str) -> Optional[str]:
+    def resolve_template(cmd: str) -> str | None:
         """
         解析命令模板引用，格式为 template:名称
         Args:
@@ -178,12 +190,12 @@ class CommandExecutor:
             return None
         stripped = cmd.strip()
         if stripped.startswith("template:"):
-            template_name = stripped[len("template:"):].strip()
+            template_name = stripped[len("template:") :].strip()
             return COMMAND_TEMPLATES.get(template_name)
         return None
 
     @staticmethod
-    def execute(cmd: str, password: str = "") -> Tuple[int, str, str]:
+    def execute(cmd: str, password: str = "") -> tuple[int, str, str]:
         """
         安全执行命令并返回结果
         使用 shlex.split + subprocess.Popen(shell=False) 杜绝命令注入
@@ -239,7 +251,7 @@ class CommandExecutor:
             if not sub_allowed:
                 logger.warning("sudo 子命令被拦截: %s, 原因: %s", _sanitize_cmd(cmd), sub_reason)
                 return -1, "", f"[命令被拒绝] {sub_reason}"
-            cmd_parts = ["sudo", "-S"] + parts[1:]
+            cmd_parts = ["sudo", "-S", *parts[1:]]
             # 日志记录脱敏后的命令
             logger.info("执行 sudo 命令: %s", _sanitize_cmd(cmd))
         else:
@@ -262,14 +274,9 @@ class CommandExecutor:
             )
             # 通过 stdin 传入 sudo 密码（不暴露在命令行）
             if is_sudo and password:
-                stdout, stderr = proc.communicate(
-                    input=password + "\n",
-                    timeout=config.CMD_TIMEOUT
-                )
+                stdout, stderr = proc.communicate(input=password + "\n", timeout=config.CMD_TIMEOUT)
             else:
-                stdout, stderr = proc.communicate(
-                    timeout=config.CMD_TIMEOUT
-                )
+                stdout, stderr = proc.communicate(timeout=config.CMD_TIMEOUT)
             rc = proc.returncode
 
         except subprocess.TimeoutExpired:
@@ -326,7 +333,7 @@ class CommandExecutor:
     def _truncate(text: str) -> str:
         """截断超过最大长度的输出"""
         if len(text) > config.CMD_MAX_OUTPUT:
-            return text[:config.CMD_MAX_OUTPUT] + config.CMD_TRUNCATE_HINT
+            return text[: config.CMD_MAX_OUTPUT] + config.CMD_TRUNCATE_HINT
         return text
 
     @staticmethod

@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-# -*- coding: utf-8 -*-
 """
 SMTP接收服务器模块
 使用 aiosmtpd 在本地端口接收邮件，解析后执行命令并回复
@@ -7,14 +6,16 @@ SMTP接收服务器模块
 """
 
 import asyncio
-import time
-import logging
 import collections
+import logging
+import time
+
 from aiosmtpd.controller import Controller
-from email_parser import EmailParser
-from command_executor import CommandExecutor
-from email_sender import EmailSender
+
 import config
+from command_executor import CommandExecutor
+from email_parser import EmailParser
+from email_sender import EmailSender
 
 logger = logging.getLogger(__name__)
 
@@ -146,10 +147,7 @@ class MailCommandHandler:
 
         # 邮件大小限制检查（防止超大附件导致 OOM）
         if len(raw_data) > config.MAX_EMAIL_SIZE:
-            logger.warning(
-                "邮件过大 (%d 字节，限制 %d 字节)，来自 %s",
-                len(raw_data), config.MAX_EMAIL_SIZE, mail_from
-            )
+            logger.warning("邮件过大 (%d 字节，限制 %d 字节)，来自 %s", len(raw_data), config.MAX_EMAIL_SIZE, mail_from)
             return "552 Message too large"
 
         # 客户端IP白名单校验（防止外部未授权主机伪造 MAIL FROM）
@@ -157,13 +155,13 @@ class MailCommandHandler:
             logger.warning("客户端IP %s 不在白名单中，拒绝处理", client_ip)
             return "550 Access denied"
 
-        # 发件人白名单校验
-        if not _is_sender_allowed(mail_from):
+        # 发件人白名单校验（与 pop3/imap 模式一致，尊重配置开关）
+        if config.SENDER_WHITELIST_ENABLE and not _is_sender_allowed(mail_from):
             logger.warning("发件人 %s 不在白名单中，拒绝处理", mail_from)
             return "550 Sender not allowed"
 
-        # 频率限制校验（每分钟最多 RATE_LIMIT_PER_MINUTE 封）
-        if not self.rate_limiter.is_allowed(mail_from or client_ip):
+        # 频率限制校验（每分钟最多 RATE_LIMIT_PER_MINUTE 封，尊重配置开关）
+        if config.RATE_LIMIT_ENABLE and not self.rate_limiter.is_allowed(mail_from or client_ip):
             logger.warning("发件人 %s 触发频率限制，拒绝处理", mail_from)
             return "450 Too many requests, please try again later"
 
@@ -172,7 +170,7 @@ class MailCommandHandler:
 
         try:
             # 解析邮件
-            from_addr, to_addr, subject, cleaned_body = EmailParser.parse(raw_data)
+            from_addr, _to_addr, subject, cleaned_body = EmailParser.parse(raw_data)
 
             # 提取所有命令（列表格式）
             commands = EmailParser.extract_commands(cleaned_body)
@@ -192,9 +190,7 @@ class MailCommandHandler:
             executed_count = 0
             for idx, (cmd, password) in enumerate(commands, 1):
                 logger.info("执行命令 [%d/%d]: %s", idx, len(commands), cmd)
-                rc, stdout, stderr = await loop.run_in_executor(
-                    None, CommandExecutor.execute, cmd, password
-                )
+                rc, stdout, stderr = await loop.run_in_executor(None, CommandExecutor.execute, cmd, password)
                 result = CommandExecutor.format_result(rc, stdout, stderr, cmd, bool(password))
                 all_results.append(f"--- 命令 {idx}: {cmd} ---\n{result}")
                 executed_count += 1
@@ -203,8 +199,8 @@ class MailCommandHandler:
             reply_body = (
                 "您好，\n\n"
                 f"已收到您的命令请求，共执行 {executed_count} 条命令，结果如下：\n\n"
-                + "\n".join(all_results) +
-                "\n\n---\n"
+                + "\n".join(all_results)
+                + "\n\n---\n"
                 "本邮件由 MailCommandBot 自动发送\n"
             )
 
@@ -244,7 +240,7 @@ class MailCommandHandler:
 class SmtpReceiver:
     """SMTP 接收服务器包装类"""
 
-    def __init__(self, host: str = None, port: int = None):
+    def __init__(self, host: str | None = None, port: int | None = None):
         self.host = host or config.SMTP_BIND_HOST
         self.port = port or config.SMTP_BIND_PORT
         self.controller = None
