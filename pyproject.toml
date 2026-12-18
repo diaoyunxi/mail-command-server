@@ -4,7 +4,16 @@ target-version = "py310"
 
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "B", "S", "PLE", "UP", "RUF"]
-ignore = ["S101", "B008", "E501"]
+ignore = [
+    "S101", "B008", "E501",
+    # 中文项目的全角标点：RUF001/2/3 会把中文注释、字符串、docstring 里的
+    # 全角冒号/逗号/括号误判为「歧义 Unicode 字符」，与本项目无关。
+    "RUF001", "RUF002", "RUF003",
+]
 
 [tool.ruff.lint.per-file-ignores]
 "tests/**" = ["S101", "S105", "S106"]
+# auto_updater/command_executor 的 subprocess 调用参数均为固定字面量或
+# 已校验过的分支名；_safe_urlopen 在调用 urlopen 前已校验 scheme 白名单。
+"auto_updater.py" = ["S603", "S606", "S310"]
+"command_executor.py" = ["S603"]

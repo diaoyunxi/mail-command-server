@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-# -*- coding: utf-8 -*-
 """
 配置文件模块
 仅从项目根目录的 .env 文件读取配置，不使用环境变量
@@ -11,6 +10,7 @@
 import logging
 import sys
 from pathlib import Path
+
 from dotenv import dotenv_values
 
 logger = logging.getLogger(__name__)
@@ -132,6 +132,7 @@ LOG_BACKUP_COUNT=5
             f.write(template)
         # 设置 .env 文件权限为 600（仅所有者可读写），防止敏感配置泄露
         import os
+
         os.chmod(_ENV_FILE, 0o600)
         logger.info("已自动生成 .env 配置文件模板: %s", _ENV_FILE)
     except Exception as e:
@@ -163,7 +164,7 @@ def _get_value(key: str, default: str = "") -> str:
     return default
 
 
-def _get_int(key: str, default: int, min_val: int = None, max_val: int = None) -> int:
+def _get_int(key: str, default: int, min_val: int | None = None, max_val: int | None = None) -> int:
     """
     安全地读取整数配置
 
@@ -263,6 +264,13 @@ ALLOWED_DOMAINS = _get_str("ALLOWED_DOMAINS", "")
 ALLOWED_CLIENT_IPS = _get_str("ALLOWED_CLIENT_IPS", "")
 REQUIRE_WHITELIST = _get_bool("REQUIRE_WHITELIST", True)
 
+# ==================== sudo 配置 ====================
+# .env 模板与文档（doc/07-安全机制.md、doc/08-配置项说明表.md）都声明了
+# SUDO_NOPASSWD，smtp_receiver / mail_receiver 也会读取它来决定是否忽略
+# 邮件中的 sudo 密码；此前从未导出成模块属性，导致任何含 @ 命令的邮件
+# 都在 `if config.SUDO_NOPASSWD` 处抛 AttributeError。
+SUDO_NOPASSWD = _get_bool("SUDO_NOPASSWD", False)
+
 # ==================== 安全限制配置 ====================
 # 是否启用命令白名单（false=允许所有命令，true=仅允许白名单中的命令）
 CMD_WHITELIST_ENABLE = _get_bool("CMD_WHITELIST_ENABLE", True)
@@ -314,6 +322,7 @@ _get_bool_env = _get_bool
 def validate_config():
     """校验关键配置项不为空，缺失时输出 WARNING"""
     import logging
+
     _logger = logging.getLogger("config")
     required = ["SMTP_OUT_HOST", "SMTP_OUT_USER", "SMTP_OUT_PASS"]
     for key in required:
