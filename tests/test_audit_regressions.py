@@ -16,10 +16,9 @@ sys.path.insert(0, ROOT)
 import config  # noqa: E402
 import delivery_state  # noqa: E402
 import mail_receiver  # noqa: E402
+import smtp_receiver  # noqa: E402
 from command_executor import CommandExecutor  # noqa: E402
 from email_sender import EmailSender  # noqa: E402
-
-import smtp_receiver  # noqa: E402
 
 
 def make_raw(body: str = "@whoami\n", sender: str = "alice@example.com", subject: str = "测试") -> bytes:
