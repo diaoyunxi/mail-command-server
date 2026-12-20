@@ -9,6 +9,7 @@ import email.policy
 import html as html_module
 import logging
 import re
+import shlex
 from email.message import EmailMessage
 from html.parser import HTMLParser
 
@@ -239,8 +240,15 @@ class EmailParser:
                 # 提取命令
                 commands.append((cmd, ""))
 
-                # 如果命令以 sudo 开头，提取下一行的密码
-                if cmd.lower().startswith("sudo "):
+                # 如果命令以 sudo 开头，提取下一行的密码。
+                # 用 shlex token 判断而不是 "sudo " 字符串前缀：命令可能用
+                # tab 或多个空白分隔（"sudo\tid"），执行器会把首 token 识别成
+                # sudo 并加 -S，但字符串前缀会漏掉，导致密码没被取出来传给它。
+                try:
+                    cmd_tokens = shlex.split(cmd)
+                except ValueError:
+                    cmd_tokens = cmd.split()
+                if cmd_tokens and cmd_tokens[0].lower() == "sudo":
                     i += 1
                     while i < len(lines) and not lines[i].strip().startswith("@"):
                         pwd = lines[i].strip()

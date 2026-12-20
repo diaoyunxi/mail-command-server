@@ -35,6 +35,13 @@ class TestExtractCommands:
         commands = EmailParser.extract_commands("@sudo ls /root\nmy_secret_password")
         assert commands == [("sudo ls /root", "my_secret_password")]
 
+    def test_sudo_command_with_tab_separator_extracts_password(self):
+        """sudo 与子命令用 tab 分隔时也应提取下一行密码"""
+        commands = EmailParser.extract_commands("@sudo\tls /root\nmy_secret_password")
+        assert commands == [("sudo\tls /root", "my_secret_password")]
+        commands = EmailParser.extract_commands("@SUDO  ls /root\ntab_password")
+        assert commands == [("SUDO  ls /root", "tab_password")]
+
     def test_sudo_command_password_with_blank_line(self):
         """密码前有空行时应跳过空行"""
         commands = EmailParser.extract_commands("@sudo cat /etc/passwd\n\nmy_password")
