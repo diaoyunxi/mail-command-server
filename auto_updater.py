@@ -117,7 +117,7 @@ class AutoUpdater:
             return False
 
         logger.info("发现新版本: 本地 %s -> 远程 %s", local_commit[:8], remote_commit[:8])
-        return self._apply_update()
+        return self._apply_update(local_commit)
 
     def _get_remote_commit(self) -> str:
         """
@@ -176,10 +176,12 @@ class AutoUpdater:
             logger.warning("获取本地commit失败: %s", e)
             return ""
 
-    def _apply_update(self) -> bool:
+    def _apply_update(self, previous_commit: str = "") -> bool:
         """
         执行git pull更新
         包含分支名校验，防止参数注入
+        Args:
+            previous_commit: 更新前的 HEAD，健康检查失败时用于回退
         Returns:
             是否更新成功
         """
@@ -210,7 +212,7 @@ class AutoUpdater:
             # 更新后健康检查：编译所有 Python 文件确认语法无误
             if not self._health_check():
                 logger.error("更新后健康检查失败，回滚更新")
-                self._rollback()
+                self._rollback(previous_commit)
                 return False
 
             return True
@@ -259,19 +261,34 @@ class AutoUpdater:
             logger.error("健康检查过程异常: %s", e)
             return False
 
-    def _rollback(self) -> None:
-        """回滚到更新前的版本"""
+    def _rollback(self, previous_commit: str = "") -> None:
+        """回滚到更新前的版本。
+
+        git pull 会推进 HEAD，`git checkout -- .` 只丢弃工作区改动，
+        并不能让 HEAD 回到更新前；健康检查失败时若只做 checkout，
+        新版本（含语法错误）仍留在仓库中，重启后会直接加载坏代码。
+        因此已知更新前 commit 时用 reset --hard 回到该提交。
+        """
         try:
             logger.info("正在回滚更新...")
-            subprocess.run(  # nosec B603 - 静态 git 路径与固定参数，不接受外部输入
-                [GIT_PATH, "checkout", "--", "."],
+            if previous_commit:
+                # commit 来自 _get_local_commit() 的 git rev-parse 输出，作为
+                # git 子命令参数列表传入，不经过 shell。
+                cmd = [GIT_PATH, "reset", "--hard", previous_commit]
+            else:
+                cmd = [GIT_PATH, "checkout", "--", "."]
+            result = subprocess.run(  # nosec B603 - 静态 git 路径与固定子命令
+                cmd,
                 cwd=self.project_dir,
                 capture_output=True,
                 text=True,
                 check=False,
                 timeout=300,
             )
-            logger.info("回滚完成")
+            if result.returncode != 0:
+                logger.error("回滚命令失败 (返回码 %d): %s", result.returncode, result.stderr.strip())
+            else:
+                logger.info("回滚完成")
         except Exception as e:
             logger.error("回滚失败: %s", e)
 
