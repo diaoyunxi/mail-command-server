@@ -7,3 +7,4 @@ venv/
 
 # 投递状态持久化文件（运行时生成）
 .delivery_state.json
+.ruff_cache/
