@@ -9,6 +9,7 @@ import asyncio
 import collections
 import logging
 import time
+from email.utils import parseaddr
 
 from aiosmtpd.controller import Controller
 
@@ -33,6 +34,13 @@ def _is_sender_allowed(from_addr: str) -> bool:
     if not from_addr:
         return False
 
+    # From 头常见 "显示名 <addr@example.com>" 形式，而白名单按裸邮箱配置。
+    # 信封 MAIL FROM 与 From 头都会传到这里，统一提取裸地址后再比对。
+    _, parsed_addr = parseaddr(from_addr)
+    normalized = (parsed_addr or from_addr).strip()
+    if not normalized:
+        return False
+
     allowed_senders = config.ALLOWED_SENDERS.strip()
     allowed_domains = config.ALLOWED_DOMAINS.strip()
 
@@ -40,7 +48,7 @@ def _is_sender_allowed(from_addr: str) -> bool:
     if not allowed_senders and not allowed_domains:
         return True
 
-    from_lower = from_addr.lower()
+    from_lower = normalized.lower()
 
     # 检查完整邮箱白名单
     if allowed_senders:

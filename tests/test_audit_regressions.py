@@ -211,6 +211,43 @@ def test_is_sender_allowed_domain_and_exact(monkeypatch):
     assert sr._is_sender_allowed("boss@evil.com") is False
 
 
+def test_is_sender_allowed_with_display_name(monkeypatch):
+    """From 头带显示名时也应能匹配白名单（SMTP 模式会校验 From 头）"""
+    import smtp_receiver as sr
+
+    monkeypatch.setattr(config, "ALLOWED_SENDERS", "boss@example.com")
+    monkeypatch.setattr(config, "ALLOWED_DOMAINS", "corp.com")
+    assert sr._is_sender_allowed("Boss <boss@example.com>") is True
+    assert sr._is_sender_allowed("同事 <any@corp.com>") is True
+    assert sr._is_sender_allowed("Boss <BOSS@EXAMPLE.COM>") is True
+    assert sr._is_sender_allowed("Evil <boss@evil.com>") is False
+    assert sr._is_sender_allowed("同事 <any@sub.corp.com>") is False
+    assert sr._is_sender_allowed("<>") is False
+
+
+def test_smtp_handler_accepts_display_name_from_header(monkeypatch):
+    """envelope 通过白名单后，带显示名的 From 头不应再被拒"""
+    import smtp_receiver as sr
+
+    monkeypatch.setattr(config, "SENDER_WHITELIST_ENABLE", True)
+    monkeypatch.setattr(config, "ALLOWED_SENDERS", "alice@example.com")
+    monkeypatch.setattr(config, "ALLOWED_DOMAINS", "")
+    monkeypatch.setattr(config, "REQUIRE_WHITELIST", False)
+    monkeypatch.setattr(config, "RATE_LIMIT_ENABLE", False)
+    monkeypatch.setattr(config, "SUDO_NOPASSWD", True)
+    monkeypatch.setattr(sr.EmailSender, "send_reply", lambda *a, **k: True)
+
+    raw = make_raw("@whoami\n", sender="Alice <alice@example.com>")
+    envelope = type("Env", (), {
+        "content": raw,
+        "mail_from": "alice@example.com",
+        "rcpt_tos": ["bot@example.com"],
+    })()
+    session = type("Sess", (), {"peer": ("127.0.0.1", 12345)})()
+    handler = sr.MailCommandHandler()
+    assert asyncio.run(handler.handle_DATA(None, session, envelope)).startswith("250")
+
+
 def test_rate_limiter_window():
     import time
 
