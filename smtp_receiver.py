@@ -11,9 +11,8 @@ import logging
 import time
 from email.utils import parseaddr
 
-from aiosmtpd.controller import Controller
-
 import config
+from aiosmtpd.controller import Controller
 from command_executor import CommandExecutor
 from email_parser import EmailParser
 from email_sender import EmailSender
