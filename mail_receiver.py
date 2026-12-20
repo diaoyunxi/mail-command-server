@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-# -*- coding: utf-8 -*-
 """
 邮件接收模块（POP3/IMAP 模式）
 通过已有邮件服务器的 POP3 或 IMAP 协议主动拉取邮件，
@@ -12,20 +11,21 @@
 此模式无需自建 SMTP 接收服务器，适合无法开放端口或不想配置 MX 记录的场景。
 """
 
-import time
-import logging
-import threading
 import collections
-import poplib
-import imaplib
 import email
 import email.policy
+import imaplib
+import logging
+import poplib
+import threading
+import time
 from email.utils import parseaddr
-from typing import List, Optional
 
+import command_queue
 import config
-from email_parser import EmailParser
+import delivery_state
 from command_executor import CommandExecutor
+from email_parser import EmailParser
 from email_sender import EmailSender
 
 logger = logging.getLogger(__name__)
@@ -94,27 +94,20 @@ class MailProcessor:
     此实现为同步版本，适用于后台线程轮询场景
     """
 
-    def __init__(self):
+    def __init__(self, state: delivery_state.DeliveryState | None = None):
         self.sender = EmailSender()
         self.rate_limiter = RateLimiter(config.RATE_LIMIT_PER_MINUTE)
+        self.state = state or delivery_state.get_state()
 
-    def process(self, raw_data: bytes, mail_from: str, rcpt_tos: List[str]) -> bool:
+    def process(self, raw_data: bytes, mail_from: str, rcpt_tos: list[str]) -> bool:
         """
         处理单封邮件
 
-        Args:
-            raw_data: 原始邮件字节数据
-            mail_from: 发件人地址
-            rcpt_tos: 收件人地址列表
-        Returns:
-            是否成功处理
+        Returns: 是否成功处理（含回复发送成功）。失败时调用方必须保留邮件以便重试。
         """
         # 邮件大小限制
         if len(raw_data) > config.MAX_EMAIL_SIZE:
-            logger.warning(
-                "邮件过大 (%d 字节，限制 %d 字节)，来自 %s",
-                len(raw_data), config.MAX_EMAIL_SIZE, mail_from
-            )
+            logger.warning("邮件过大 (%d 字节，限制 %d 字节)，来自 %s", len(raw_data), config.MAX_EMAIL_SIZE, mail_from)
             return False
 
         # 发件人白名单校验（可通过配置关闭）
@@ -128,9 +121,29 @@ class MailProcessor:
             return False
 
         subject = ""
+        mid = delivery_state.message_id(raw_data)
         try:
+            # 已完整处理的重投：不重复执行副作用
+            if self.state.is_done(mid):
+                logger.info("邮件 %s 已完成，跳过重投", mid)
+                return True
+
+            # 命令已执行、回复失败：只补发缓存结果，不再执行命令
+            pending = self.state.get_pending(mid)
+            if pending:
+                logger.info("邮件 %s 补发上次失败的结果回复", mid)
+                ok = self.sender.send_reply(
+                    pending.get("to", "") or mail_from,
+                    pending.get("subject", "命令执行结果"),
+                    pending.get("body", ""),
+                    pending.get("original_subject", ""),
+                )
+                if ok:
+                    self.state.mark_done(mid)
+                return bool(ok)
+
             # 解析邮件
-            from_addr, to_addr, subject, cleaned_body = EmailParser.parse(raw_data)
+            from_addr, _to_addr, subject, cleaned_body = EmailParser.parse(raw_data)
 
             # 提取所有命令（列表格式）
             commands = EmailParser.extract_commands(cleaned_body)
@@ -145,12 +158,13 @@ class MailProcessor:
                 logger.info("已启用 sudoers NOPASSWD 模式，忽略邮件中提供的密码")
                 commands = [(cmd, "") for cmd, _ in commands]
 
-            # 依次执行所有命令
+            # 按邮件到达顺序串行执行：与 SMTP 会话共用同一个 FIFO 队列
+            q = command_queue.get_queue()
             all_results = []
             executed_count = 0
             for idx, (cmd, password) in enumerate(commands, 1):
                 logger.info("执行命令 [%d/%d]: %s", idx, len(commands), cmd)
-                rc, stdout, stderr = CommandExecutor.execute(cmd, password)
+                rc, stdout, stderr = q.submit(CommandExecutor.execute, cmd, password).result()
                 result = CommandExecutor.format_result(rc, stdout, stderr, cmd, bool(password))
                 all_results.append(f"--- 命令 {idx}: {cmd} ---\n{result}")
                 executed_count += 1
@@ -159,15 +173,27 @@ class MailProcessor:
             reply_body = (
                 "您好，\n\n"
                 f"已收到您的命令请求，共执行 {executed_count} 条命令，结果如下：\n\n"
-                + "\n".join(all_results) +
-                "\n\n---\n"
+                + "\n".join(all_results)
+                + "\n\n---\n"
                 "本邮件由 MailCommandBot 自动发送\n"
             )
-
+            # 副作用已发生：先保存结果等待补发，再发送回复。即使回复失败或
+            # 进程崩溃，重投时也只补发结果而不会重复执行。
+            self.state.set_pending(
+                mid,
+                {
+                    "to": from_addr,
+                    "subject": "命令执行结果",
+                    "body": reply_body,
+                    "original_subject": subject,
+                },
+            )
             success = self.sender.send_reply(from_addr, "命令执行结果", reply_body, subject)
-            if not success:
-                logger.error("回复邮件发送失败: %s", from_addr)
-            return success
+            if success:
+                self.state.mark_done(mid)
+            else:
+                logger.error("回复邮件发送失败，结果已保存等待重投补发: %s", from_addr)
+            return bool(success)
 
         except Exception as e:
             logger.exception("处理邮件时发生异常: %s", e)
@@ -202,16 +228,13 @@ class Pop3Receiver:
         self.poll_interval = config.MAIL_POLL_INTERVAL
         self.processor = MailProcessor()
         self._stop_event = threading.Event()
-        self._thread: Optional[threading.Thread] = None
+        self._thread: threading.Thread | None = None
 
     def start(self) -> None:
         """启动后台轮询线程"""
         self._thread = threading.Thread(target=self._run, daemon=True)
         self._thread.start()
-        logger.info(
-            "POP3 接收器已启动: %s:%d, 轮询间隔 %d 秒",
-            self.host, self.port, self.poll_interval
-        )
+        logger.info("POP3 接收器已启动: %s:%d, 轮询间隔 %d 秒", self.host, self.port, self.poll_interval)
 
     def stop(self) -> None:
         """停止轮询线程"""
@@ -235,7 +258,7 @@ class Pop3Receiver:
             logger.error("POP3 账号或密码未配置")
             return
 
-        server: Optional[poplib.POP3] = None
+        server: poplib.POP3 | None = None
         try:
             if self.use_tls:
                 server = poplib.POP3_SSL(self.host, self.port, timeout=30)
@@ -296,20 +319,20 @@ class Pop3Receiver:
                     rcpt_tos = [msg.get("To", "")]
 
                     logger.info("处理 POP3 邮件: uid=%s, from=%s", uid, mail_from)
-                    self.processor.process(raw_data, mail_from, rcpt_tos)
-                    processed_count += 1
-
-                    # 处理完成后删除邮件（避免下次重复执行）
-                    server.dele(int(idx))
+                    # 只有完整处理（含回复发送成功）才删信，否则发件人永远
+                    # 拿不到结果，也无法靠重投补发。
+                    if self.processor.process(raw_data, mail_from, rcpt_tos):
+                        processed_count += 1
+                        server.dele(int(idx))
+                    else:
+                        logger.warning("POP3 邮件 uid=%s 未处理成功，保留以便重试", uid)
 
                 except poplib.error_proto as e:
                     # 处理 POP3 协议错误
                     error_msg = str(e)
                     if "line too long" in error_msg.lower():
                         # 邮件内容超长（如包含 Base64 附件），直接删除跳过
-                        logger.warning(
-                            "邮件 uid=%s 内容超长，跳过处理并删除", uid
-                        )
+                        logger.warning("邮件 uid=%s 内容超长，跳过处理并删除", uid)
                         try:
                             server.dele(int(idx))
                         except Exception as _e:
@@ -353,7 +376,7 @@ class ImapReceiver:
         self.inbox_folder = config.MAIL_INBOX_FOLDER
         self.processor = MailProcessor()
         self._stop_event = threading.Event()
-        self._thread: Optional[threading.Thread] = None
+        self._thread: threading.Thread | None = None
 
     def start(self) -> None:
         """启动后台轮询线程"""
@@ -361,7 +384,10 @@ class ImapReceiver:
         self._thread.start()
         logger.info(
             "IMAP 接收器已启动: %s:%d, 文件夹=%s, 轮询间隔 %d 秒",
-            self.host, self.port, self.inbox_folder, self.poll_interval
+            self.host,
+            self.port,
+            self.inbox_folder,
+            self.poll_interval,
         )
 
     def stop(self) -> None:
@@ -386,7 +412,7 @@ class ImapReceiver:
             logger.error("IMAP 账号或密码未配置")
             return
 
-        server: Optional[imaplib.IMAP4] = None
+        server: imaplib.IMAP4 | None = None
         try:
             if self.use_tls:
                 server = imaplib.IMAP4_SSL(self.host, self.port)
@@ -444,11 +470,12 @@ class ImapReceiver:
 
                     msg_id_str = msg_id.decode() if isinstance(msg_id, bytes) else str(msg_id)
                     logger.info("处理 IMAP 邮件: id=%s, from=%s", msg_id_str, mail_from)
-                    self.processor.process(raw_data, mail_from, rcpt_tos)
-                    processed_count += 1
-
-                    # 标记为已读（避免下次重复处理）
-                    server.store(msg_id, "+FLAGS", "\\Seen")
+                    # 只在成功处理后标记已读，失败时保留未读供下轮重试
+                    if self.processor.process(raw_data, mail_from, rcpt_tos):
+                        processed_count += 1
+                        server.store(msg_id, "+FLAGS", "\\Seen")
+                    else:
+                        logger.warning("IMAP 邮件 id=%s 未处理成功，保持未读以便重试", msg_id_str)
 
                 except Exception as e:
                     logger.exception("处理 IMAP 邮件 id=%s 失败: %s", msg_id, e)
@@ -462,8 +489,8 @@ class ImapReceiver:
             if server:
                 try:
                     server.close()
-                except Exception:
-                    pass
+                except Exception as _e:
+                    logger.debug("关闭 IMAP 连接异常(已忽略): %s", _e)
                 try:
                     server.logout()
                 except Exception as _e:
@@ -486,10 +513,7 @@ class MailReceiver:
         elif protocol == "imap":
             self._receiver = ImapReceiver()
         else:
-            raise ValueError(
-                f"不支持的邮件接收协议: {protocol}，"
-                "请设置 MAIL_IN_PROTOCOL 为 pop3 或 imap"
-            )
+            raise ValueError(f"不支持的邮件接收协议: {protocol}，请设置 MAIL_IN_PROTOCOL 为 pop3 或 imap")
 
     def start(self) -> None:
         self._receiver.start()

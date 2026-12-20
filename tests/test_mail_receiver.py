@@ -1,13 +1,11 @@
 #!/usr/bin/env python3
-# -*- coding: utf-8 -*-
 """
 mail_receiver 模块单元测试
 覆盖：POP3/IMAP 配置校验、协议识别、轮询间隔默认值
 """
 
-import sys
 import os
-import pytest
+import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -17,9 +15,11 @@ import config
 class TestReceiveMode:
     """RECEIVE_MODE 配置测试"""
 
-    def test_default_is_smtp(self):
-        """当前模式应为 pop3"""
-        assert config.RECEIVE_MODE == "pop3"
+    def test_default_is_smtp(self, monkeypatch):
+        """模板配置下默认 smtp；本地 .env 自定义值不应让该断言失败"""
+        monkeypatch.setattr(config, "_ENV_FROM_FILE", {"RECEIVE_MODE": "smtp"})
+        assert config._get_str("RECEIVE_MODE", "smtp") == "smtp"
+        assert config.RECEIVE_MODE in ("smtp", "pop3", "imap")
 
     def test_receive_mode_is_string(self):
         """RECEIVE_MODE 应为字符串"""
@@ -29,9 +29,11 @@ class TestReceiveMode:
 class TestMailInConfig:
     """POP3/IMAP 模式配置测试"""
 
-    def test_mail_in_host_empty_by_default(self):
-        """MAIL_IN_HOST 应为配置的邮箱服务器"""
-        assert config.MAIL_IN_HOST == "pop.163.com"
+    def test_mail_in_host_empty_by_default(self, monkeypatch):
+        """模板配置下 MAIL_IN_HOST 默认为空"""
+        monkeypatch.setattr(config, "_ENV_FROM_FILE", {"MAIL_IN_HOST": ""})
+        assert config._get_str("MAIL_IN_HOST", "") == ""
+        assert isinstance(config.MAIL_IN_HOST, str)
 
     def test_mail_in_protocol_default(self):
         """MAIL_IN_PROTOCOL 应为 pop3"""
@@ -69,21 +71,25 @@ class TestMailReceiverImport:
     def test_mail_receiver_can_be_imported(self):
         """mail_receiver 模块应可正常导入"""
         from mail_receiver import MailReceiver
+
         assert MailReceiver is not None
 
     def test_pop3_receiver_can_be_imported(self):
         """Pop3Receiver 类应可正常导入"""
         from mail_receiver import Pop3Receiver
+
         assert Pop3Receiver is not None
 
     def test_imap_receiver_can_be_imported(self):
         """ImapReceiver 类应可正常导入"""
         from mail_receiver import ImapReceiver
+
         assert ImapReceiver is not None
 
     def test_mail_processor_can_be_imported(self):
         """MailProcessor 类应可正常导入"""
         from mail_receiver import MailProcessor
+
         assert MailProcessor is not None
 
 
@@ -93,11 +99,13 @@ class TestMailReceiverProtocolSelection:
     def test_pop3_protocol_selected(self):
         """RECEIVE_MODE=pop3 时应创建 Pop3Receiver"""
         from mail_receiver import Pop3Receiver
+
         # 验证 Pop3Receiver 类存在即可
         assert Pop3Receiver is not None
 
     def test_imap_protocol_selected(self):
         """RECEIVE_MODE=imap 时应创建 ImapReceiver"""
         from mail_receiver import ImapReceiver
+
         # 验证 ImapReceiver 类存在即可
         assert ImapReceiver is not None
