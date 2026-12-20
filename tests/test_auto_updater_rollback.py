@@ -7,8 +7,8 @@ from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-import auto_updater  # noqa: E402
-from auto_updater import AutoUpdater  # noqa: E402
+import auto_updater
+from auto_updater import AutoUpdater
 
 
 def _ok_result():
