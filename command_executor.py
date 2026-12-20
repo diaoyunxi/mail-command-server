@@ -159,21 +159,27 @@ class CommandExecutor:
                 if arg in FIND_DANGEROUS_ARGS:
                     return False, f"find 命令不允许使用危险参数 {arg}（-delete/-exec 等）"
             # find 命令搜索路径必须在白名单目录内，防止遍历 /etc /root 等敏感目录 (CWE-22)
-            # find 语法: find [path...] [expression]，第一个非 '-' 开头的参数是搜索路径
-            search_path = None
-            for arg in parts[check_start:]:
-                if not arg.startswith("-"):
-                    search_path = arg
+            # find 语法: find [-H|-L|-P] [path...] [expression]。GNU find 允许指定
+            # 多个起始路径，表达式从第一个以 '-'、'!' 或 '(' 开头的 token 开始。
+            # 必须校验表达式之前的每一个路径，否则 "find /home /etc ..." 会借第一个
+            # 合法路径绕过限制，搜索到的敏感结果仍会随命令输出回邮。
+            idx = check_start
+            while idx < len(parts) and parts[idx] in ("-H", "-L", "-P"):
+                idx += 1
+            search_paths = []
+            for arg in parts[idx:]:
+                if arg.startswith("-") or arg == "!" or arg.startswith("("):
                     break
-            if search_path is None:
+                search_paths.append(arg)
+            if not search_paths:
                 # 未指定路径时 find 默认搜索当前目录（cwd="/"），禁止此行为
                 return False, "find 命令必须显式指定搜索路径"
-            # 规范化路径并检查是否在允许范围内
-            abs_path = os.path.realpath(search_path)
-            allowed = any(abs_path == root or abs_path.startswith(root + "/") for root in FIND_ALLOWED_ROOTS)
-            if not allowed:
-                roots = ", ".join(sorted(FIND_ALLOWED_ROOTS))
-                return False, f"find 搜索路径 '{search_path}' 不在允许范围内（仅允许: {roots}）"
+            roots = ", ".join(sorted(FIND_ALLOWED_ROOTS))
+            for search_path in search_paths:
+                abs_path = os.path.realpath(search_path)
+                allowed = any(abs_path == root or abs_path.startswith(root + "/") for root in FIND_ALLOWED_ROOTS)
+                if not allowed:
+                    return False, f"find 搜索路径 '{search_path}' 不在允许范围内（仅允许: {roots}）"
 
         return True, ""
 

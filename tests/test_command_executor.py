@@ -138,6 +138,48 @@ class TestCommandExecutorValidate:
         assert allowed is False
 
 
+class TestFindPathValidation:
+    """find 起始路径白名单（白名单关闭时仍应生效）"""
+
+    def test_second_search_path_outside_allowed_roots(self, monkeypatch):
+        import config as cfg
+
+        monkeypatch.setattr(cfg, "CMD_WHITELIST_ENABLE", False)
+        allowed, reason = CommandExecutor.validate("find /home /etc -name '*.key'")
+        assert allowed is False
+        assert "/etc" in reason
+
+    def test_multiple_allowed_search_paths(self, monkeypatch):
+        import config as cfg
+
+        monkeypatch.setattr(cfg, "CMD_WHITELIST_ENABLE", False)
+        allowed, reason = CommandExecutor.validate("find /home /var/log -name '*.log'")
+        assert allowed is True, reason
+
+    def test_expression_arguments_are_not_treated_as_paths(self, monkeypatch):
+        import config as cfg
+
+        monkeypatch.setattr(cfg, "CMD_WHITELIST_ENABLE", False)
+        allowed, reason = CommandExecutor.validate("find /home -name passwd")
+        assert allowed is True, reason
+
+    def test_find_options_before_paths_are_skipped(self, monkeypatch):
+        import config as cfg
+
+        monkeypatch.setattr(cfg, "CMD_WHITELIST_ENABLE", False)
+        allowed, _reason = CommandExecutor.validate("find -L /etc -name x")
+        assert allowed is False
+        allowed, reason = CommandExecutor.validate("find -L /home -name x")
+        assert allowed is True, reason
+
+    def test_find_without_path_is_rejected(self, monkeypatch):
+        import config as cfg
+
+        monkeypatch.setattr(cfg, "CMD_WHITELIST_ENABLE", False)
+        allowed, _reason = CommandExecutor.validate("find -name x")
+        assert allowed is False
+
+
 class TestCommandExecutorExecute:
     """CommandExecutor.execute() 执行逻辑测试"""
 
