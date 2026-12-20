@@ -193,7 +193,7 @@ class AutoUpdater:
             # 设置 git 安全环境变量，防止读取系统级配置和终端交互提示
             os.environ["GIT_CONFIG_NOSYSTEM"] = "1"
             os.environ["GIT_TERMINAL_PROMPT"] = "0"
-            result = subprocess.run(
+            result = subprocess.run(  # nosec B603 - 静态 git 路径与固定子命令，branch 已在上方校验
                 [GIT_PATH, "pull", "origin", self.branch],
                 cwd=self.project_dir,
                 capture_output=True,
@@ -263,7 +263,7 @@ class AutoUpdater:
         """回滚到更新前的版本"""
         try:
             logger.info("正在回滚更新...")
-            subprocess.run(
+            subprocess.run(  # nosec B603 - 静态 git 路径与固定参数，不接受外部输入
                 [GIT_PATH, "checkout", "--", "."],
                 cwd=self.project_dir,
                 capture_output=True,

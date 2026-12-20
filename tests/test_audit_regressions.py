@@ -14,6 +14,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
 import config  # noqa: E402
+import delivery_state  # noqa: E402
 import mail_receiver  # noqa: E402
 import smtp_receiver  # noqa: E402
 from command_executor import CommandExecutor  # noqa: E402
@@ -29,7 +30,18 @@ def make_raw(body: str = "@whoami\n", sender: str = "alice@example.com", subject
     return msg.as_bytes()
 
 
-def install_fakes(monkeypatch, calls):
+def install_fakes(monkeypatch, calls, state=None):
+    # 每个用例独立的状态文件：已处理记录不能污染其它用例，也不能在仓库里留垃圾
+    import tempfile
+    import uuid
+
+    state_path = os.path.join(tempfile.gettempdir(), f"mcs_state_{uuid.uuid4().hex}.json")
+    monkeypatch.setattr(
+        delivery_state,
+        "_default_state",
+        state or delivery_state.DeliveryState(path=state_path),
+    )
+
     def fake_send_reply(self, to_addr, subject, body, original_subject=""):
         calls.append(("send_reply", to_addr, subject, body))
         return True
@@ -42,8 +54,17 @@ def install_fakes(monkeypatch, calls):
     monkeypatch.setattr(CommandExecutor, "execute", staticmethod(fake_execute))
 
 
-def smtp_handle(monkeypatch, calls, raw=None, mail_from="alice@example.com", peer=("127.0.0.1", 12345)):
-    install_fakes(monkeypatch, calls)
+def smtp_handle(
+    monkeypatch, calls, raw=None, mail_from="alice@example.com", peer=("127.0.0.1", 12345), state=None, fail_reply=False
+):
+    install_fakes(monkeypatch, calls, state=state)
+    if fail_reply:
+
+        def bad_reply(self, *args, **kwargs):
+            calls.append(("send_reply_failed",))
+            return False
+
+        monkeypatch.setattr(EmailSender, "send_reply", bad_reply)
     handler = smtp_receiver.MailCommandHandler()
     envelope = type(
         "Env",
@@ -200,3 +221,154 @@ def test_rate_limiter_window():
     assert limiter.is_allowed("b") is True
     limiter._timestamps["a"] = [time.time() - 120]
     assert limiter.is_allowed("a") is True
+
+
+# ---------------------------------------------------------------- AI 评审意见回归
+
+
+def test_disabled_sender_whitelist_forces_loopback(monkeypatch):
+    """REQUIRE_WHITELIST 时禁用发件人白名单＝没有 ACL，必须强制回环绑定"""
+    monkeypatch.setattr(config, "REQUIRE_WHITELIST", True)
+    monkeypatch.setattr(config, "SENDER_WHITELIST_ENABLE", False)
+    monkeypatch.setattr(config, "ALLOWED_SENDERS", "boss@example.com")
+    monkeypatch.setattr(config, "ALLOWED_DOMAINS", "")
+    monkeypatch.setattr(config, "ALLOWED_CLIENT_IPS", "")
+    r = smtp_receiver.SmtpReceiver(host="0.0.0.0")  # noqa: S104 - 测试有意模拟外部绑定
+    r._check_whitelist_config()
+    assert r.host == "127.0.0.1"
+
+
+def test_client_ip_acl_is_another_effective_control(monkeypatch):
+    """配置了可信客户端 IP 白名单时，即使发件人白名单被禁用也允许对外绑定"""
+    monkeypatch.setattr(config, "REQUIRE_WHITELIST", True)
+    monkeypatch.setattr(config, "SENDER_WHITELIST_ENABLE", False)
+    monkeypatch.setattr(config, "ALLOWED_SENDERS", "boss@example.com")
+    monkeypatch.setattr(config, "ALLOWED_DOMAINS", "")
+    monkeypatch.setattr(config, "ALLOWED_CLIENT_IPS", "203.0.113.5")
+    r = smtp_receiver.SmtpReceiver(host="0.0.0.0")  # noqa: S104 - 测试有意模拟外部绑定
+    r._check_whitelist_config()
+    assert r.host == "0.0.0.0"  # noqa: S104
+    assert smtp_receiver._is_trusted_execution_context("203.0.113.5") is True
+    assert smtp_receiver._is_trusted_execution_context("203.0.113.6") is False
+
+
+def test_envelope_sender_is_not_authentication(monkeypatch, tmp_path):
+    """外部主机伪造 MAIL FROM 命中白名单也不能执行命令"""
+    monkeypatch.setattr(config, "REQUIRE_WHITELIST", True)
+    monkeypatch.setattr(config, "SENDER_WHITELIST_ENABLE", True)
+    monkeypatch.setattr(config, "ALLOWED_SENDERS", "boss@example.com")
+    monkeypatch.setattr(config, "ALLOWED_DOMAINS", "")
+    monkeypatch.setattr(config, "ALLOWED_CLIENT_IPS", "")
+    state = delivery_state.DeliveryState(path=str(tmp_path / "state.json"))
+    calls = []
+    code = smtp_handle(monkeypatch, calls, mail_from="boss@example.com", peer=("203.0.113.9", 12345), state=state)
+    assert code.startswith("550")
+    assert not [c for c in calls if c[0] == "execute"]
+
+
+def test_trusted_ip_allows_envelope_sender(monkeypatch, tmp_path):
+    """可信客户端 IP 白名单中的主机可以正常执行命令"""
+    monkeypatch.setattr(config, "REQUIRE_WHITELIST", True)
+    monkeypatch.setattr(config, "SENDER_WHITELIST_ENABLE", True)
+    monkeypatch.setattr(config, "ALLOWED_SENDERS", "alice@example.com")
+    monkeypatch.setattr(config, "ALLOWED_CLIENT_IPS", "203.0.113.5")
+    state = delivery_state.DeliveryState(path=str(tmp_path / "state.json"))
+    calls = []
+    code = smtp_handle(monkeypatch, calls, peer=("203.0.113.5", 12345), state=state)
+    assert code.startswith("250")
+    assert len([c for c in calls if c[0] == "execute"]) == 1
+
+
+def test_redelivery_does_not_repeat_side_effect(monkeypatch, tmp_path):
+    """同一封邮件重投时不能重复执行命令"""
+    state = delivery_state.DeliveryState(path=str(tmp_path / "state.json"))
+    calls = []
+    install_fakes(monkeypatch, calls, state=state)
+    raw = make_raw()
+    p = mail_receiver.MailProcessor(state=state)
+    assert p.process(raw, "alice@example.com", []) is True
+    assert p.process(raw, "alice@example.com", []) is True
+    assert len([c for c in calls if c[0] == "execute"]) == 1
+
+
+def test_failed_reply_is_retried_without_reexecution(monkeypatch, tmp_path):
+    """回复失败后重投只补发缓存结果，不再执行副作用"""
+    state = delivery_state.DeliveryState(path=str(tmp_path / "state.json"))
+    calls = []
+    install_fakes(monkeypatch, calls, state=state)
+
+    def bad_reply(self, *args, **kwargs):
+        calls.append(("send_reply_failed",))
+        return False
+
+    monkeypatch.setattr(EmailSender, "send_reply", bad_reply)
+    raw = make_raw()
+    p = mail_receiver.MailProcessor(state=state)
+    assert p.process(raw, "alice@example.com", []) is False
+    assert len([c for c in calls if c[0] == "execute"]) == 1
+
+    retry_calls = []
+    install_fakes(monkeypatch, retry_calls, state=state)
+    assert p.process(raw, "alice@example.com", []) is True
+    assert not [c for c in retry_calls if c[0] == "execute"]
+    assert any(c[0] == "send_reply" for c in retry_calls)
+
+
+def test_smtp_failed_reply_is_visible_for_retry(monkeypatch, tmp_path):
+    """SMTP 回复失败不能返回 250 把请求吃掉"""
+    state = delivery_state.DeliveryState(path=str(tmp_path / "state.json"))
+    calls = []
+    code = smtp_handle(monkeypatch, calls, state=state, fail_reply=True)
+    assert code.startswith("451")
+    assert state.get_pending(delivery_state.message_id(make_raw())) is not None
+
+
+def test_command_queue_executes_in_arrival_order():
+    """FIFO 单 worker 队列保证并发提交的命令按到达顺序执行"""
+    import command_queue
+
+    q = command_queue.CommandQueue()
+    order = []
+    futures = [q.submit(lambda i=i: (order.append(i), i)[1]) for i in range(5)]
+    assert [f.result() for f in futures] == [0, 1, 2, 3, 4]
+    assert order == [0, 1, 2, 3, 4]
+
+
+def test_pop3_keeps_mail_when_reply_fails(monkeypatch, tmp_path):
+    """POP3 处理失败时保留邮件，不调用 DELE"""
+    state = delivery_state.DeliveryState(path=str(tmp_path / "state.json"))
+    deleted = []
+
+    class FakeServer:
+        def user(self, _):
+            pass
+
+        def pass_(self, _):
+            pass
+
+        def stat(self):
+            return 1, 100
+
+        def uidl(self):
+            return b"", [b"1 uid-1"]
+
+        def retr(self, _):
+            return b"", [make_raw().replace(b"\n", b"\r\n")], 100
+
+        def dele(self, idx):
+            deleted.append(idx)
+
+        def quit(self):
+            pass
+
+    monkeypatch.setattr(mail_receiver.poplib, "POP3", lambda *a, **k: FakeServer())
+    monkeypatch.setattr(config, "MAIL_IN_TLS", False)
+    calls = []
+    install_fakes(monkeypatch, calls, state=state)
+    monkeypatch.setattr(EmailSender, "send_reply", lambda *a, **k: False)
+    monkeypatch.setattr(config, "MAIL_IN_USER", "u")
+    monkeypatch.setattr(config, "MAIL_IN_PASS", "p")
+    r = mail_receiver.Pop3Receiver()
+    r.processor.state = state
+    r._poll()
+    assert deleted == []

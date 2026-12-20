@@ -8,7 +8,29 @@ import os
 import sys
 from pathlib import Path
 
+import pytest
+
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+import config
+
+# 模板 .env 的关键值：默认值断言不应受开发者本地自定义 .env 影响
+_TEMPLATE_ENV = {
+    "MAIL_POLL_INTERVAL": "10",
+    "MAIL_IN_TLS": "true",
+    "SUDO_NOPASSWD": "false",
+    "SMTP_OUT_HOST": "smtp.qq.com",
+    "ALLOWED_SENDERS": "",
+    "RECEIVE_MODE": "smtp",
+    "MAIL_IN_HOST": "",
+    "MAIL_IN_PROTOCOL": "pop3",
+    "LOG_LEVEL": "INFO",
+}
+
+
+@pytest.fixture(autouse=True)
+def isolated_env_file(monkeypatch):
+    monkeypatch.setattr(config, "_ENV_FROM_FILE", dict(_TEMPLATE_ENV))
 
 
 class TestGetIntEnv:
@@ -162,10 +184,11 @@ class TestConfigDefaults:
         assert SMTP_OUT_TIMEOUT > 0
 
     def test_receive_mode_default(self):
-        """当前接收模式应为 smtp（.env 模板 RECEIVE_MODE=smtp）"""
-        from config import RECEIVE_MODE
+        """模板配置下接收模式默认 smtp，且实际配置必须是合法模式"""
+        from config import RECEIVE_MODE, _get_str
 
-        assert RECEIVE_MODE == "smtp"
+        assert _get_str("RECEIVE_MODE", "smtp") == "smtp"
+        assert RECEIVE_MODE in ("smtp", "pop3", "imap")
 
     def test_log_level_default(self):
         """默认日志级别应为 INFO"""

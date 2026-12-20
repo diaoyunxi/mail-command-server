@@ -82,6 +82,8 @@ ALLOWED_DOMAINS=
 ALLOWED_CLIENT_IPS=
 # 未配置白名单时是否强制绑定 127.0.0.1
 REQUIRE_WHITELIST=true
+# 命令邮件投递状态文件（记录已完成/待补发回复的 Message-ID，防重投重复执行）
+DELIVERY_STATE_FILE=
 
 # ==================== sudo 配置 ====================
 # 是否使用 sudoers NOPASSWD 模式（建议启用，避免邮件传输密码）
@@ -263,6 +265,8 @@ ALLOWED_SENDERS = _get_str("ALLOWED_SENDERS", "")
 ALLOWED_DOMAINS = _get_str("ALLOWED_DOMAINS", "")
 ALLOWED_CLIENT_IPS = _get_str("ALLOWED_CLIENT_IPS", "")
 REQUIRE_WHITELIST = _get_bool("REQUIRE_WHITELIST", True)
+# 留空时使用项目目录下的 .delivery_state.json
+DELIVERY_STATE_FILE = _get_str("DELIVERY_STATE_FILE", "")
 
 # ==================== sudo 配置 ====================
 # .env 模板与文档（doc/07-安全机制.md、doc/08-配置项说明表.md）都声明了

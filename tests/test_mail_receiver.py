@@ -15,9 +15,11 @@ import config
 class TestReceiveMode:
     """RECEIVE_MODE 配置测试"""
 
-    def test_default_is_smtp(self):
-        """当前模式应为 smtp（与 .env 模板一致）"""
-        assert config.RECEIVE_MODE == "smtp"
+    def test_default_is_smtp(self, monkeypatch):
+        """模板配置下默认 smtp；本地 .env 自定义值不应让该断言失败"""
+        monkeypatch.setattr(config, "_ENV_FROM_FILE", {"RECEIVE_MODE": "smtp"})
+        assert config._get_str("RECEIVE_MODE", "smtp") == "smtp"
+        assert config.RECEIVE_MODE in ("smtp", "pop3", "imap")
 
     def test_receive_mode_is_string(self):
         """RECEIVE_MODE 应为字符串"""
@@ -27,9 +29,11 @@ class TestReceiveMode:
 class TestMailInConfig:
     """POP3/IMAP 模式配置测试"""
 
-    def test_mail_in_host_empty_by_default(self):
-        """MAIL_IN_HOST 默认为空（.env 模板留空）"""
-        assert config.MAIL_IN_HOST == ""
+    def test_mail_in_host_empty_by_default(self, monkeypatch):
+        """模板配置下 MAIL_IN_HOST 默认为空"""
+        monkeypatch.setattr(config, "_ENV_FROM_FILE", {"MAIL_IN_HOST": ""})
+        assert config._get_str("MAIL_IN_HOST", "") == ""
+        assert isinstance(config.MAIL_IN_HOST, str)
 
     def test_mail_in_protocol_default(self):
         """MAIL_IN_PROTOCOL 应为 pop3"""
