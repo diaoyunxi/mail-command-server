@@ -9,7 +9,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-import email_sender  # noqa: E402
+import email_sender
 
 
 class FakeSMTP:
@@ -81,7 +81,7 @@ def test_send_reply_succeeds_with_tls_disabled(smtp_stubs):
 
 
 def test_tls_enabled_still_uses_starttls(smtp_stubs):
-    plain, ssl = smtp_stubs
+    _plain, ssl = smtp_stubs
     server = _sender(True, 587)._get_connection()
     assert server.starttls_called is True
     assert ssl == []
