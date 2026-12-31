@@ -64,9 +64,14 @@ class EmailSender:
                 # 587 端口使用 STARTTLS
                 self._server = smtplib.SMTP(self.host, self.port, timeout=self.timeout)
                 self._server.starttls()
-            else:
-                # 465 端口使用 SSL
+            elif self.port == 465:
+                # 465 是隐式 TLS（SMTPS）专用端口，即使是关闭 STARTTLS 的
+                # 配置也必须用 SSL 连接
                 self._server = smtplib.SMTP_SSL(self.host, self.port, timeout=self.timeout)
+            else:
+                # SMTP_OUT_TLS=false 表示不启用 STARTTLS，用明文连接本地/内网中继；
+                # 旧实现在这里固定用 SMTP_SSL，连默认的 587 端口会直接失败
+                self._server = smtplib.SMTP(self.host, self.port, timeout=self.timeout)
             if self.user and self.password:
                 self._server.login(self.user, self.password)
             return self._server
